@@ -80,7 +80,9 @@ export const PAGINA = /* html */ `<!doctype html>
     border-radius: 12px; padding: 20px; width: 380px;
   }
   dialog::backdrop { background: rgba(0,0,0,.6); }
-  .ancho { grid-column: 1 / -1; }
+  #listaGuardados { max-height: 130px; overflow-y: auto; }
+  #listaGuardados .viejo { color: var(--ambar); }
+  #listaGuardados span { color: var(--suave); font-size: 12px; }
 </style>
 </head>
 <body class="notranslate">
@@ -96,6 +98,10 @@ export const PAGINA = /* html */ `<!doctype html>
     <h2>1 · El SimC xurrita</h2>
     <textarea id="simc" placeholder="Escribe /simc en el juego, copia el texto y pégalo aquí (Ctrl+V)"></textarea>
     <div class="personaje" id="personaje"></div>
+    <div id="guardados" hidden>
+      <h2 style="margin-top:12px">O relanza los que ya tienes</h2>
+      <div id="listaGuardados"></div>
+    </div>
   </section>
 
   <section class="panel">
@@ -115,9 +121,11 @@ export const PAGINA = /* html */ `<!doctype html>
       <select id="simcVersion">
         <option value="nightly">Nightly</option>
         <option value="weekly">Weekly</option>
+        <option value="latest">Latest</option>
       </select>
     </div>
     <button id="lanzar">Lanzar droptimizers</button>
+    <button class="sec" id="btnCancelar" hidden style="width:100%;margin-top:8px">Cancelar</button>
   </section>
 
   <section class="panel">
@@ -148,7 +156,8 @@ export const PAGINA = /* html */ `<!doctype html>
     <input type="checkbox" id="guardar" checked> Recordar la contraseña
   </label>
   <div class="fila" style="justify-content:flex-end">
-    <button class="sec" onclick="dlgCuenta.close()">Cancelar</button>
+    <button class="sec" id="btnSalir" style="margin-right:auto">Cerrar sesión</button>
+    <button class="sec" onclick="dlgCuenta.close()">Volver</button>
     <button id="btnEntrar">Entrar</button>
   </div>
 </dialog>
@@ -185,6 +194,9 @@ const escribir = (texto) => {
 }
 
 let urls = []
+const ESTADOS = {
+  complete: 'listo', error: 'error', cancelled: 'cancelado', timeout: 'sin terminar', failed: 'falló en Raidbots',
+}
 
 function pintarResultados(resultados) {
   urls = resultados.filter((r) => r.url).map((r) => r.url)
@@ -195,8 +207,9 @@ function pintarResultados(resultados) {
     const fila = document.createElement('div')
     fila.className = 'res'
     const estado = r.state === 'complete' ? 'ok' : r.state === 'error' ? 'mal' : ''
-    fila.innerHTML = '<span class="pin ' + estado + '">' + (r.state || '—') + '</span>'
-      + '<span class="et">' + (r.character ? '<b>' + r.character + '</b> · ' + (r.spec || '') + ' — ' : '') + r.label + '</span>'
+    fila.innerHTML = '<span class="pin ' + estado + '">' + (ESTADOS[r.state] || r.state || '—') + '</span>'
+      + '<span class="et">' + (r.character ? '<b>' + r.character + '</b> · ' + (r.spec || '') + ' — ' : '') + r.label
+      + (r.subido ? ' <span class="pin ok">en WoWUtils</span>' : '') + '</span>'
       + (r.url
         ? '<a href="' + r.url + '" target="_blank">abrir report</a>'
           + '<button class="sec mini" data-url="' + r.url + '">copiar</button>'
@@ -208,7 +221,34 @@ function pintarResultados(resultados) {
 function pintarEstado(corriendo) {
   $('lanzar').disabled = corriendo
   $('lanzar').textContent = corriendo ? 'Simulando…' : 'Lanzar droptimizers'
+  $('btnCancelar').hidden = !corriendo
+  $('btnCancelar').disabled = false
 }
+
+function pintarGuardados(lista) {
+  const marcados = new Set(guardadosElegidos())
+  $('guardados').hidden = !lista.length
+  $('listaGuardados').textContent = ''
+  for (const g of lista) {
+    const l = document.createElement('label')
+    l.className = 'check'
+    const casilla = document.createElement('input')
+    casilla.type = 'checkbox'
+    casilla.value = g.fichero
+    casilla.checked = marcados.has(g.fichero)
+    const edad = document.createElement('span')
+    edad.textContent = g.dias === 0 ? 'de hoy' : g.dias === 1 ? 'de ayer' : 'de hace ' + g.dias + ' días'
+    if (g.dias > 7) edad.className = 'viejo'
+    l.append(casilla, g.name + ' · ' + (g.spec || '?') + ' ', edad)
+    $('listaGuardados').appendChild(l)
+  }
+}
+
+const guardadosElegidos = () =>
+  [...document.querySelectorAll('#listaGuardados input:checked')].map((i) => i.value)
+
+// Al reconectar se repinta el estado, pero no se pisa lo que se este eligiendo.
+let opcionesPintadas = false
 
 async function cargar() {
   let e
@@ -219,16 +259,19 @@ async function cargar() {
   // el stream se corta, el boton se quedaria bloqueado para siempre.
   pintarEstado(e.corriendo)
   $('cuenta').textContent = e.sesion.texto
-  $('concurrency').value = e.config.concurrency
-  $('simcVersion').value = e.config.simcVersion
   $('btnSubir').disabled = !e.wowutils
   $('btnSubir').title = e.wowutils ? '' : 'Configura antes la API key en el botón WoWUtils'
-  $('perfiles').innerHTML = ''
-  for (const p of e.perfiles) {
-    const l = document.createElement('label')
-    l.className = 'check'
-    l.innerHTML = '<input type="checkbox" value="' + p.key + '"' + (p.activo ? ' checked' : '') + '>' + p.label
-    $('perfiles').appendChild(l)
+  pintarGuardados(e.simcGuardados)
+  if (!opcionesPintadas) {
+    opcionesPintadas = true
+    $('concurrency').value = e.config.concurrency
+    $('simcVersion').value = e.config.simcVersion
+    for (const p of e.perfiles) {
+      const l = document.createElement('label')
+      l.className = 'check'
+      l.innerHTML = '<input type="checkbox" value="' + p.key + '"' + (p.activo ? ' checked' : '') + '>' + p.label
+      $('perfiles').appendChild(l)
+    }
   }
   pintarResultados(e.resultados || [])
 }
@@ -257,10 +300,22 @@ $('simc').addEventListener('input', () => {
 $('lanzar').onclick = async () => {
   const perfiles = perfilesElegidos()
   if (!perfiles.length) return alert('Elige al menos un perfil')
-  await api('/api/perfiles', { perfiles })
-  await api('/api/opciones', { concurrency: $('concurrency').value, simcVersion: $('simcVersion').value })
-  $('consola').dataset.limpio = '0'
-  await api('/api/lanzar', { simc: $('simc').value, perfiles })
+  try {
+    await api('/api/perfiles', { perfiles })
+    await api('/api/opciones', { concurrency: $('concurrency').value, simcVersion: $('simcVersion').value })
+    $('consola').dataset.limpio = '0'
+    await api('/api/lanzar', { simc: $('simc').value, guardados: guardadosElegidos(), perfiles })
+  } catch (e) { alert('No se pudo lanzar: ' + e.message) }
+}
+
+$('btnCancelar').onclick = () => {
+  $('btnCancelar').disabled = true
+  api('/api/cancelar', {}).catch((e) => escribir('No se pudo cancelar: ' + e.message))
+}
+
+$('btnSalir').onclick = async () => {
+  if (!confirm('¿Cerrar la sesión y borrar la contraseña guardada en este PC?')) return
+  try { await api('/api/logout', {}); $('dlgCuenta').close() } catch (e) { alert(e.message) }
 }
 
 // Copiar una URL suelta: el boton dice "copiada" un segundo y vuelve a lo suyo.
@@ -364,17 +419,16 @@ eventos.onmessage = (ev) => {
   if (d.tipo === 'log') escribir(d.texto)
   if (d.tipo === 'error') { escribir('ERROR: ' + d.mensaje); alert(d.mensaje) }
   if (d.tipo === 'resultados') pintarResultados(d.resultados)
+  if (d.tipo === 'cuenta') $('cuenta').textContent = d.texto
   if (d.tipo === 'estado') {
     pintarEstado(d.corriendo)
     // El didop hace de "cargando": solo mientras hay tanda, sorteando uno nuevo
     // en cada lanzamiento.
     if (d.corriendo) mostrarDidop()
-    else ocultarDidop()
+    else { ocultarDidop(); cargar() }
     if (d.corriendo && d.personaje) escribir('Lanzando ' + d.personaje)
   }
 }
-
-cargar()
 </script>
 </body>
 </html>`

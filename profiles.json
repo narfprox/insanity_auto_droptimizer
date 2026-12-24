@@ -3,7 +3,7 @@
     "key": "raid-normal",
     "label": "Raid Normal — Champion 6/6",
     "profileKey": "normal-max",
-    "source": "Season 2 Raids",
+    "source": "Season Raids",
     "select": [
       "Normal"
     ],
@@ -16,7 +16,7 @@
     "key": "raid-heroic",
     "label": "Raid Heroic — Hero 6/6",
     "profileKey": "heroic-max",
-    "source": "Season 2 Raids",
+    "source": "Season Raids",
     "select": [
       "Heroic"
     ],
@@ -28,7 +28,7 @@
     "key": "raid-mythic",
     "label": "Raid Mythic — Myth 6/6",
     "profileKey": "mythic-max",
-    "source": "Season 2 Raids",
+    "source": "Season Raids",
     "select": [
       "Mythic"
     ],
