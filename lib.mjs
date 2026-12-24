@@ -96,7 +96,18 @@ export const log = (...m) => sink(...m)
 export function setLogger(fn) { sink = fn || ((...m) => console.log(...m)) }
 
 export const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
-export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** Espera ms. Si llega una señal de cancelacion, corta la espera al momento. */
+export const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(new Cancelado()); return }
+  const alCancelar = () => { clearTimeout(t); reject(new Cancelado()) }
+  const t = setTimeout(() => { signal?.removeEventListener('abort', alCancelar); resolve() }, ms)
+  signal?.addEventListener('abort', alCancelar, { once: true })
+})
+
+/** Lo que se lanza cuando el usuario cancela la tanda. */
+export class Cancelado extends Error {
+  constructor() { super('cancelado'); this.name = 'Cancelado' }
+}
 
 /*
  * Una sola interfaz de readline para todo el programa: si se creara una por
@@ -156,7 +167,8 @@ export function parseSimc(text) {
 
 export function simcFileName(character) {
   const base = [character.name, character.spec].filter(Boolean).join('-').toLowerCase()
-    .replace(/[^a-z0-9-]/g, '') || 'personaje'
+    // Las letras con acento se conservan: si no, Námi y Namì acabarian pisandose.
+    .replace(/[^\p{L}\p{N}-]/gu, '') || 'personaje'
   return `${base}.simc`
 }
 
@@ -277,8 +289,23 @@ export async function checkWowutils({ apiKey, groupId }) {
 export async function importDroptimizers(items, { apiKey, groupId, dryRun = false }) {
   const done = []
   const failed = []
+  const ruta = `${WOWUTILS_API}/v1/groups/${encodeURIComponent(groupId)}/droptimizers`
+  const enviar = async (cuerpo) => {
+    const res = await fetch(ruta, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(cuerpo),
+    })
+    return { res, text: await res.text() }
+  }
+  const esperarReset = async (res) => {
+    const reset = Number(res.headers.get('x-ratelimit-reset') || 0) * 1000
+    const waitMs = Math.max(0, reset - Date.now()) + 2000
+    log(`  sin puntos: esperando ${Math.ceil(waitMs / 1000)}s al reset del grupo...`)
+    await sleep(waitMs)
+  }
 
-  for (const item of items) {
+  for (const [i, item] of items.entries()) {
     const body = { url: item.url }
     if (item.profileKey) body.profileKey = item.profileKey
 
@@ -288,21 +315,22 @@ export async function importDroptimizers(items, { apiKey, groupId, dryRun = fals
       continue
     }
 
-    let res = await fetch(`${WOWUTILS_API}/v1/groups/${encodeURIComponent(groupId)}/droptimizers`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    let text = await res.text()
-
-    // Si el profileKey no le gusta, se reintenta sin el: WoWUtils lo deduce del report.
-    if (!res.ok && body.profileKey && /profilekey/i.test(text)) {
-      res = await fetch(`${WOWUTILS_API}/v1/groups/${encodeURIComponent(groupId)}/droptimizers`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: item.url }),
-      })
-      text = await res.text()
+    let res
+    let text
+    try {
+      ({ res, text } = await enviar(body))
+      // Sin puntos no es un fallo: se espera al reset y se repite este mismo.
+      if (res.status === 429) {
+        await esperarReset(res);
+        ({ res, text } = await enviar(body))
+      }
+      // Si el profileKey no le gusta, se reintenta sin el: WoWUtils lo deduce del report.
+      if (!res.ok && body.profileKey && /profilekey/i.test(text)) ({ res, text } = await enviar({ url: item.url }))
+    } catch (e) {
+      // Un corte de red en uno no puede dejar sin subir a los demas.
+      failed.push({ ...item, error: e.message })
+      log(`  !!  ${item.character || '?'} · ${item.label || ''} — ${e.message}`)
+      continue
     }
 
     const remaining = res.headers.get('x-ratelimit-remaining')
@@ -314,22 +342,18 @@ export async function importDroptimizers(items, { apiKey, groupId, dryRun = fals
       log(`  !!  ${item.character || '?'} · ${item.label || ''} — HTTP ${res.status}: ${text.slice(0, 200)}`)
     }
 
-    if (remaining !== null && Number(remaining) < COST_PER_IMPORT) {
-      const reset = Number(res.headers.get('x-ratelimit-reset') || 0) * 1000
-      const waitMs = Math.max(0, reset - Date.now()) + 2000
-      log(`  sin puntos: esperando ${Math.ceil(waitMs / 1000)}s al reset del grupo...`)
-      await sleep(waitMs)
-    } else {
-      await sleep(500)
-    }
+    // Despues del ultimo no hay nada que esperar.
+    if (i === items.length - 1) break
+    if (remaining !== null && Number(remaining) < COST_PER_IMPORT) await esperarReset(res)
+    else await sleep(500)
   }
   return { done, failed }
 }
 
-/** Los droptimizers de un fichero de resultados que se pueden importar. */
+/** Los droptimizers de un fichero de resultados que se pueden importar (y no se han subido ya). */
 export function importableFrom(results) {
   return results
-    .filter((r) => r.url && r.state === 'complete')
+    .filter((r) => r.url && r.state === 'complete' && !r.subido)
     .map((r) => ({ url: r.url, profileKey: r.profileKey, character: r.character, label: r.label }))
 }
 
@@ -370,7 +394,6 @@ export async function launchContext({ headless = true } = {}) {
   const common = {
     headless,
     viewport: { width: 1500, height: 1000 },
-    args: ['--disable-blink-features=AutomationControlled'],
   }
   const fallos = []
   const intentar = async () => {
@@ -567,12 +590,77 @@ export async function setSimcVersion(page, version = 'nightly') {
   return applied
 }
 
-/** Aplica fuente + dificultad/nivel + "Upgrade up to" + casillas. */
+/**
+ * Texto del boton de la fuente. "Season Raids" es la raid de la season en curso:
+ * se busca el "Season N Raids" mas alto que ofrezca Raidbots, y asi no hay que
+ * tocar profiles.json cada tier. Un "Season 2 Raids" escrito a mano se respeta
+ * mientras exista; cuando Raidbots lo retire se usa la season actual.
+ */
+export async function resolveSource(page, source) {
+  if (!/^Season (\d+ )?Raids$/i.test(source)) return source
+  const botones = page.getByText(/^Season \d+ Raids$/)
+  await botones.first().waitFor({ state: 'visible', timeout: 30000 })
+  return elegirSeason((await botones.allInnerTexts()).map((t) => t.trim()), source)
+}
+
+export function elegirSeason(textos, source) {
+  if (textos.includes(source)) return source
+  const numero = (t) => Number(t.match(/\d+/)?.[0] || 0)
+  return [...textos].sort((a, b) => numero(b) - numero(a))[0]
+}
+
+const limpio = (t) => t.replace(/\s+/g, ' ').trim()
+
+/**
+ * Que opcion de "Upgrade Level" toca. Se elige SIEMPRE por el texto, nunca por la
+ * posicion: Raidbots ha ido metiendo opciones por delante ("Apply gold-only
+ * upgrades", "341 Venomforged") y con la posicion se simulaba otra cosa sin avisar.
+ * "max" es el tope del track (el 6/6): la opcion N/N de mayor ilvl.
+ */
+export function elegirUpgrade(textos, upgrade) {
+  const opciones = textos.map(limpio)
+  if (upgrade === 'max' || upgrade == null) {
+    const topes = opciones
+      .map((t, index) => ({ index, ilvl: parseInt(t, 10) || 0, tope: /(\d+)\/\1$/.test(t) }))
+      .filter((o) => o.tope)
+      .sort((a, b) => b.ilvl - a.ilvl)
+    if (topes.length) return topes[0].index
+    throw new Error(`No encuentro el nivel maximo del track (${opciones.join(' / ')})`)
+  }
+  const index = opciones.findIndex((t) => t.startsWith(limpio(String(upgrade))))
+  if (index === -1) throw new Error(`"${upgrade}" no esta entre las opciones (${opciones.join(' / ')})`)
+  return index
+}
+
+/**
+ * Que hacer con el equipo puesto. Antes era una casilla ("Upgrade All Equipped
+ * Gear to the Same Level"); ahora es un desplegable que solo aparece cuando ya
+ * hay un nivel de mejora elegido. "match" es el equivalente a la casilla.
+ */
+async function setEquippedMode(page, mode) {
+  const textos = { none: 'No changes', match: 'Match Droptimizer Item Levels', max: 'Max Upgrade Level' }
+  if (!textos[mode]) throw new Error(`upgradeEquipped no puede ser "${mode}" (vale: ${Object.keys(textos).join(', ')})`)
+  const valor = page.locator('input[type=hidden][name="upgradeEquippedMode"]').first()
+  await valor.waitFor({ state: 'attached', timeout: 30000 })
+  if (await valor.inputValue() !== mode) {
+    await page.locator('[data-testid="upgradeEquippedMode"] [role="combobox"]').first().evaluate((el) => el.focus())
+    await page.keyboard.press('ArrowDown')
+    const opcion = page.locator('[id*="-option-"]').filter({ hasText: textos[mode] }).first()
+    await opcion.waitFor({ state: 'visible', timeout: 10000 })
+    await opcion.click()
+    await page.waitForTimeout(400)
+  }
+  const puesto = await valor.inputValue()
+  if (puesto !== mode) throw new Error(`No se pudo poner "${textos[mode]}" en el equipo puesto (quedo en "${puesto}")`)
+}
+
+/** Aplica fuente + dificultad/nivel + nivel de mejora + equipo puesto + precision. */
 export async function applyProfile(page, profile) {
-  await clickOption(page, profile.source)
+  const source = await resolveSource(page, profile.source)
+  await clickOption(page, source)
   for (const step of profile.select || []) await clickOption(page, step)
 
-  // El desplegable "Upgrade up to" es un react-select con un input oculto upgradeLevel.
+  // El desplegable "Upgrade Level" es un react-select con un input oculto upgradeLevel.
   const container = page.locator('div:has(> input[type=hidden][name="upgradeLevel"])').last()
   await container.waitFor({ state: 'visible', timeout: 30000 })
   await container.scrollIntoViewIfNeeded()
@@ -589,28 +677,19 @@ export async function applyProfile(page, profile) {
   }
   await page.waitForTimeout(500)
   const labels = await options.allInnerTexts()
-  if (labels.length < 2) throw new Error('El desplegable "Upgrade up to" no ofrecio ninguna opcion de upgrade')
-
-  let index
-  if (profile.upgrade === 'max' || profile.upgrade == null) {
-    index = 1 // 0 = "Base level, no upgrades"; 1 = el 6/6 del track activo
-  } else {
-    const wanted = String(profile.upgrade).replace(/\s+/g, ' ').trim()
-    index = labels.findIndex((l) => l.replace(/\s+/g, ' ').trim().startsWith(wanted))
-    if (index === -1) {
-      throw new Error(`"${wanted}" no esta entre las opciones (${labels.map((l) => l.replace(/\s+/g, ' ')).join(' / ')})`)
-    }
-  }
-  const chosen = labels[index].replace(/\s+/g, ' ').trim()
+  const index = elegirUpgrade(labels, profile.upgrade)
+  const chosen = limpio(labels[index])
   await options.nth(index).click()
   await page.waitForTimeout(600)
 
   const level = await page.locator('input[type=hidden][name="upgradeLevel"]').first().inputValue()
   if (level === '0') throw new Error('El nivel de upgrade se quedo en "Base level, no upgrades"')
 
-  await setCheckbox(page, 'upgradeEquipped', profile.upgradeEquipped !== false)
+  // true/false son los valores de cuando era una casilla: siguen valiendo.
+  const equipado = profile.upgradeEquipped ?? true
+  await setEquippedMode(page, equipado === true ? 'match' : equipado === false ? 'none' : equipado)
   await setCheckbox(page, 'smartHighPrecision', profile.highPrecision !== false)
-  return { upgradeLabel: chosen, upgradeLevel: level }
+  return { source, upgradeLabel: chosen, upgradeLevel: level }
 }
 
 /** Pulsa RUN DROPTIMIZER y captura el simId de la respuesta de /sim. */
@@ -638,7 +717,7 @@ const TOO_MANY_SIMS = /too many sims/i
  * es un fallo: es cola. Se espera poco y muchas veces, sin llenar la pantalla.
  * Cualquier otro error se reintenta pocas veces y acaba propagandose.
  */
-export async function submitWithRetry(page, { tag }) {
+export async function submitWithRetry(page, { tag, signal }) {
   let lastError
   let queuedNotice = false
   for (let i = 1; i <= 30; i++) {
@@ -646,6 +725,7 @@ export async function submitWithRetry(page, { tag }) {
       return await submit(page)
     } catch (e) {
       lastError = e
+      if (signal?.aborted) throw new Cancelado()
       // Si el navegador se ha muerto, reintentar no arregla nada: mejor decirlo.
       if (/has been closed|Target (page|closed)|crashed/i.test(e.message)) {
         throw new Error('el navegador se cerro a mitad del envio (¿otra copia del programa abierta?)')
@@ -655,10 +735,10 @@ export async function submitWithRetry(page, { tag }) {
       if (!queued && i >= 3) break
       if (queued) {
         if (!queuedNotice) { log(`${tag} en cola: la cuenta ya tiene otros sims corriendo, esperando hueco...`); queuedNotice = true }
-        await sleep(30_000)
+        await sleep(30_000, signal)
       } else {
         log(`${tag} rechazado (${e.message.slice(0, 120)}) — reintento ${i + 1}/3 en 60s`)
-        await sleep(60_000)
+        await sleep(60_000, signal)
       }
     }
   }
@@ -666,20 +746,23 @@ export async function submitWithRetry(page, { tag }) {
 }
 
 /** Espera a que el job termine consultando /api/job/<simId>. */
-export async function waitForJob(context, simId, { timeoutMin, tag }) {
+export async function waitForJob(context, simId, { timeoutMin, tag, signal }) {
   const deadline = Date.now() + timeoutMin * 60_000
   let last = null
   while (Date.now() < deadline) {
-    const res = await context.request.get(`${BASE}/api/job/${encodeURIComponent(simId)}`, { timeout: 30000 })
-    if (res.ok()) {
-      const body = await res.json()
+    // Un corte de red suelto no pierde el sim: ya esta en Raidbots, se vuelve a preguntar.
+    const body = await context.request.get(`${BASE}/api/job/${encodeURIComponent(simId)}`, { timeout: 30000 })
+      .then((res) => (res.ok() ? res.json() : null))
+      .catch(() => null)
+    if (signal?.aborted) throw new Cancelado()
+    if (body) {
       const state = body?.job?.state || null
       const retries = body?.retriesRemaining ?? 0
       if (state !== last) { log(`${tag} · ${state}`); last = state }
       if (state === 'complete') return 'complete'
       if ((state === 'failed' || state === 'cancelled') && retries <= 0) return state
     }
-    await sleep(5000)
+    await sleep(5000, signal)
   }
   return 'timeout'
 }
@@ -720,7 +803,7 @@ export function buildTasks(characters, profiles) {
 }
 
 /** Lanza las tareas con N pestañas en paralelo. Devuelve las entradas de resultado. */
-export async function runTasks(context, firstPage, tasks, { workers = 1, dryRun = false, noWait = false, timeoutMin = 25, simcVersion = 'nightly' } = {}) {
+export async function runTasks(context, firstPage, tasks, { workers = 1, dryRun = false, noWait = false, timeoutMin = 25, simcVersion = 'nightly', signal } = {}) {
   const results = tasks.map((t) => t.entry)
   let next = 0
 
@@ -730,17 +813,18 @@ export async function runTasks(context, firstPage, tasks, { workers = 1, dryRun 
       const i = next++
       if (i >= tasks.length) break
       const { simc, tag, entry, profile } = tasks[i]
+      if (signal?.aborted) { entry.state = 'cancelled'; continue }
       log(`${tag} ${profile.label}`)
       try {
         await loadCharacter(page, simc)
         const applied = await applyProfile(page, profile)
         entry.upgradeLabel = applied.upgradeLabel
         entry.simcVersion = await setSimcVersion(page, simcVersion)
-        log(`${tag} config: ${profile.source} / ${(profile.select || []).join(' / ')} / upgrade ${applied.upgradeLabel} / SimC ${entry.simcVersion}`)
+        log(`${tag} config: ${applied.source} / ${(profile.select || []).join(' / ')} / upgrade ${applied.upgradeLabel} / SimC ${entry.simcVersion}`)
 
         if (dryRun) { entry.state = 'dry-run'; continue }
 
-        const { simId, url } = await submitWithRetry(page, { tag })
+        const { simId, url } = await submitWithRetry(page, { tag, signal })
         entry.simId = simId
         entry.url = url
         entry.submittedAt = stamp()
@@ -748,17 +832,19 @@ export async function runTasks(context, firstPage, tasks, { workers = 1, dryRun 
         log(`${tag} ${url}`)
 
         if (!noWait) {
-          entry.state = await waitForJob(context, simId, { timeoutMin, tag })
+          entry.state = await waitForJob(context, simId, { timeoutMin, tag, signal })
           entry.finishedAt = stamp()
           if (entry.state !== 'complete') log(`${tag} ¡atencion! estado final: ${entry.state}`)
         }
       } catch (e) {
-        entry.state = entry.state || 'error'
-        entry.error = e.message
-        log(`${tag} ERROR: ${e.message}`)
+        // Al cancelar se cierra el navegador, asi que cualquier error de despues es eso.
+        if (signal?.aborted) { entry.state = 'cancelled'; continue }
+        entry.state = 'error'
+        entry.error = e.message.split('\n')[0]
+        log(`${tag} ERROR: ${entry.error}`)
       }
     }
-    if (id !== 0) await page.close()
+    if (id !== 0) await page.close().catch(() => {})
   }
 
   await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, tasks.length)) }, (_, i) => worker(i)))

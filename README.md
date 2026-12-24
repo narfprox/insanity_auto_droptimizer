@@ -45,7 +45,8 @@ Perfiles: 5 de 5 (raid-normal, raid-heroic, raid-mythic, mplus-10, mplus-vault-1
 **El doble clic abre la ventana**: es lo que sale al ejecutarlo sin argumentos, y el menú de
 consola sigue disponible con `Droptimizer.exe --menu`. En la ventana pegas el SimC en un cuadro de texto, marcas los perfiles, le das a *Lanzar* y ves el
 progreso en vivo y las URLs como enlaces, con botones para copiarlas todas o subirlas a
-WoWUtils.
+WoWUtils. También puedes marcar personajes que ya pegaste otro día y relanzarlos (sale de cuándo
+es cada SimC), y cancelar una tanda: lo que ya se envió a Raidbots sigue allí con su URL.
 
 No es una página de internet: el programa levanta un servidor en `127.0.0.1` con un puerto al
 azar y abre la ventana con el modo `--app` del navegador, sin barra de direcciones ni pestañas
@@ -106,6 +107,7 @@ npm install
 node run.mjs                                     # menú
 node run.mjs --simc simc/narf.simc               # directo, un personaje
 node run.mjs --profiles raid-heroic,raid-mythic
+npm test                                         # pruebas, sin tocar Raidbots
 npm run build                                    # genera dist/Droptimizer.exe
 ```
 
@@ -127,17 +129,23 @@ npm run build                                    # genera dist/Droptimizer.exe
 
 | Clave | Fuente | Selección | Upgrade up to |
 |-------|--------|-----------|---------------|
-| `raid-normal` | Season 2 Raids | Normal | Champion 6/6 |
-| `raid-heroic` | Season 2 Raids | Heroic | Hero 6/6 |
-| `raid-mythic` | Season 2 Raids | Mythic | Myth 6/6 |
+| `raid-normal` | Season Raids | Normal | Champion 6/6 |
+| `raid-heroic` | Season Raids | Heroic | Hero 6/6 |
+| `raid-mythic` | Season Raids | Mythic | Myth 6/6 |
 | `mplus-10` | Mythic+ Dungeons | Mythic 10 | Hero 6/6 |
 | `mplus-vault-10` | Mythic+ Dungeons | +10 Vault | Myth 6/6 |
 
-Todos con **Upgrade All Equipped Gear to the Same Level** y **High Precision**.
+Todos con el equipo puesto en **Match Droptimizer Item Levels** y con **High Precision**.
 
-`"upgrade": "max"` significa *el 6/6 del track que corresponda a esa dificultad*, así que los
-ilvl los resuelve Raidbots solo y **al cambiar de season no hay que tocar nada**. También vale
-fijarlo: `"upgrade": "321"` o `"upgrade": "318Hero 5/6"`.
+- `"source": "Season Raids"` es *la raid de la season en curso*: se pulsa el "Season N Raids" más
+  alto que ofrezca Raidbots, así que al cambiar de season no hay que tocar nada.
+- `"upgrade": "max"` es *el 6/6 del track que corresponda a esa dificultad*. No cuenta
+  Venomforged. También vale fijarlo: `"upgrade": "321"` o `"upgrade": "341 Venomforged"`.
+- `"upgradeEquipped"` es qué hacer con el equipo que llevas: `true` o `"match"` (igualarlo al
+  nivel simulado), `"max"` (subirlo a su propio tope) o `false` (dejarlo como está).
+
+Si Raidbots cambia los textos y no se encuentra el nivel pedido, el sim falla con un aviso en
+vez de lanzarse con otra configuración.
 
 Un perfil es literalmente los textos que pulsarías en la web:
 
@@ -146,7 +154,7 @@ Un perfil es literalmente los textos que pulsarías en la web:
   "key": "raid-heroic",
   "label": "Raid Heroic — Hero 6/6",
   "profileKey": "heroic-max",
-  "source": "Season 2 Raids",
+  "source": "Season Raids",
   "select": ["Heroic"],
   "upgrade": "max",
   "upgradeEquipped": true,
@@ -173,8 +181,10 @@ WOWUTILS_GROUP_ID=...
 
 ## Cómo funciona
 
-No usa ninguna API privada de Raidbots: **pulsa los mismos botones que pulsarías tú**, con
-Playwright sobre el navegador que ya tienes. Pega el SimC en el editor, elige fuente,
+**Pulsa los mismos botones que pulsarías tú**, con Playwright sobre el navegador que ya tienes; el
+login y el estado de los sims sí los consulta directamente (`/api/login`, `/api/me`, `/api/job`).
+Ojo: los [términos de Raidbots](https://raidbots.com/tou) restringen el acceso con software que no
+sea un navegador corriente, así que úsalo bajo tu responsabilidad. Pega el SimC en el editor, elige fuente,
 dificultad y nivel de upgrade, marca las casillas, le da a *RUN DROPTIMIZER*, se queda con el
 `simId` de la respuesta y consulta `/api/job/<simId>` hasta que el report está listo.
 

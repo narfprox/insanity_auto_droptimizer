@@ -1,12 +1,14 @@
 {
   "name": "insanity-auto-droptimizer",
-  "version": "1.0.0",
+  "version": "1.8.0",
   "description": "Lanza los droptimizers de Raidbots desde un string SimC y los importa en WoWUtils",
   "type": "module",
   "scripts": {
     "start": "node run.mjs",
     "login": "node run.mjs --login",
-    "import": "node import.mjs"
+    "import": "node import.mjs",
+    "build": "node build.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "playwright-core": "^1.62.1"
